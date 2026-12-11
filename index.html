@@ -411,6 +411,8 @@ function partition(z, gap) {
   return w;
 }
 const EXIT_W = 0.9;
+// 解けるまで出口を閉じる扉
+const exitDoor = () => ({ id: 'G', type: 'door', x: 0, z: -HALF + 0.03, len: 0.9, ax: 'x', when: 'allCalm' });
 
 const ROOMS = [
   { // 部屋0
@@ -425,30 +427,33 @@ const ROOMS = [
     leave: ['震えているものに近づいたら、震えが止まるみたいだ・・・', '・・・でもなんでだろう？', '・・・', '近づき方で、反応が違う気がする・・・',
             '近づきすぎてもだめだし、遠くてもだめ', '急に近づいたり、離れたりしてもだめなのかな？'],
     parts: [
-      { start: [0, 0.8], walls: partition(0, [-1.25, -0.35]),
-        objs: [floorObj('A', -0.8, 0, 0.9, LINE1, { far: 0.95 })] },
+      { start: [0, 0.8], walls: [],
+        objs: [floorObj('A', -1.17, -0.1, 0.9, LINE1, { ax: 'z', near: 0.4, far: 0.95 }), exitDoor()] },
       { // 柵の手前からは届かない。右から回りこんで、柵と仕切りのあいだに立つ
         start: [0, 0.8], walls: partition(-0.55, [-1.25, -0.35]).concat([[-1.25, 0.275, 1.6, 0.05]]),
-        objs: [floorObj('B', -0.8, -0.55, 0.9, LINE1, { far: 0.75 })] },
+        path: [[-0.8, -0.3], [-0.8, -0.8]],
+        objs: [floorObj('B', -0.8, -0.55, 0.9, LINE1, { near: 0.4, far: 0.75 }), exitDoor()] },
       { // 急に近づく・近すぎると怯える
         start: [0, 0.8], walls: [],
-        objs: [{ id: 'C', type: 'timid', x: 0, z: -0.8, y: 0.55, len: 0.9, ax: 'x', T: 1, near: 0.65, far: 0.95, fast: 0.25, home: [-0.9, -0.75] }] }
+        objs: [{ id: 'C', type: 'timid', x: 1.05, z: -0.3, y: 0.55, len: 0.9, ax: 'z', T: 1, near: 0.65, far: 0.95, fast: 0.25, home: [1.1, 0.55] }, exitDoor()] }
     ]
   },
   { // 1-2　区画2つ：つながった2つの間に立つ → 3つ全部が合う場所を探す
     name: 'r2', label: '1-2', w: 60,
     leave: ['それぞれに必要な距離があるのか・・・', '・・・', 'なんで私に反応するんだろう？', '震えていたものは、なんだか冷たい気がした・・・'],
     parts: [
-      { start: [0, 0.8], walls: partition(-0.3, [-0.4, 0.4]),
+      { start: [0, 0.8], walls: [],
         objs: [
-          floorObj('P1', 0, -0.3, 0.8, BIG, { near: 1.05, far: 1.3, group: 'g1', vanish: true, pitch: 262 }),
-          floorObj('P2', 0.45, 0.2, 0.2, SMALL, { far: 0.5, group: 'g1', vanish: true, pitch: 392 })
+          floorObj('P1', 0, -1.1, 1.1, BIG, { near: 1.0, far: 1.3, group: 'g1', vanish: true, pitch: 262 }),
+          floorObj('P2', 0.6, 0.25, 0.4, SMALL, { near: 0.25, far: 0.5, group: 'g1', vanish: true, pitch: 392 }),
+          exitDoor()
         ] },
       { start: [0, 0.8], walls: [],
         objs: [
-          floorObj('E1', 0, -0.8, 0.9, BIG, { near: 0.98, far: 1.2, group: 'g2', vanish: true, pitch: 262 }),
-          floorObj('E2', 0.72, 0.3, 0.2, SMALL, { far: 0.5, group: 'g2', vanish: true, pitch: 440 }),
-          floorObj('E3', -0.45, 0.35, 0.35, MID, { far: 0.9, group: 'g2', vanish: true, pitch: 330 })
+          floorObj('E1', 0, -1.1, 1.1, BIG, { near: 1.0, far: 1.3, group: 'g2', vanish: true, pitch: 262 }),
+          floorObj('E2', -0.35, 0.28, 0.4, SMALL, { near: 0.27, far: 0.55, group: 'g2', vanish: true, pitch: 440 }),
+          floorObj('E3', -1.17, -0.1, 0.7, MID, { ax: 'z', near: 0.58, far: 0.88, group: 'g2', vanish: true, pitch: 330 }),
+          exitDoor()
         ] }
     ]
   },
@@ -561,7 +566,35 @@ let scareCount = 0, showHint = 0, leaving = false, resetting = false, falling = 
 // 壁
 let inside = false, insideT = 0, good = { x: 0, z: 0 };
 
-const dist2 = (o) => Math.hypot(H.x - o.x, H.z - o.z);
+// 立ち位置：パズルの距離は、頭ではなくここから測る
+const P = { x: 0, z: 0, nx: 0, nz: 0, moving: false, calmT: 0, speed: 0 };
+const dist2 = (o) => Math.hypot(P.x - o.x, P.z - o.z);
+// 頭の傾きから首の位置を逆算する（下を向いたり、のぞきこんだりしても、ずれにくい）
+const NECK_UP = 0.12, NECK_FWD = 0.09;
+function neckOf(p, q) {
+  const { x, y, z, w } = q;
+  // 首から目へのずれ (0, NECK_UP, -NECK_FWD) を、頭の向きだけ回す
+  const ox = 2 * (x * y - w * z) * NECK_UP - 2 * (x * z + w * y) * NECK_FWD;
+  const oz = 2 * (y * z + w * x) * NECK_UP - (1 - 2 * (x * x + y * y)) * NECK_FWD;
+  return [p.x - ox, p.z - oz];
+}
+function resetStand(x, z) { P.x = P.nx = x; P.z = P.nz = z; P.moving = false; P.speed = 0; P.calmT = 0; }
+function updateStand(dt) {
+  if (!XR.session) { P.x = P.nx = H.x; P.z = P.nz = H.z; return; }
+  const [nx, nz] = H.neck;
+  const raw = dt > 0 ? Math.hypot(nx - P.nx, nz - P.nz) / dt : 0;
+  P.nx = nx; P.nz = nz;
+  P.speed += (Math.min(raw, 3) - P.speed) * Math.min(1, dt * 6);
+  const off = Math.hypot(nx - P.x, nz - P.z);
+  // 小さな揺れでは立ち位置を動かさない。踏み出したら、ついていく
+  if (!P.moving && off > 0.09) P.moving = true;
+  if (P.moving) {
+    const k = Math.min(1, dt * 12); P.x += (nx - P.x) * k; P.z += (nz - P.z) * k;
+    P.calmT = P.speed < 0.08 && off < 0.025 ? P.calmT + dt : 0;
+    if (P.calmT > 0.25) { P.moving = false; P.calmT = 0; }
+  }
+  H.speed = P.moving ? P.speed : 0;
+}
 function loadSave() { try { return JSON.parse(localStorage.getItem(SAVE_KEY)) || null; } catch (e) { return null; } }
 function writeSave(o) { if (testMode) return; try { if (o) localStorage.setItem(SAVE_KEY, JSON.stringify(o)); else localStorage.removeItem(SAVE_KEY); } catch (e) {} }
 function talk(lines, done) { dlg = { lines, i: 0, t: 0, done }; }
@@ -589,6 +622,7 @@ function setFlip(f) {
   if (f === flip) return;
   // 頭の位置を、新しい向きの部屋の座標に直す
   H.x = -H.x; H.z = -H.z; H.yaw += Math.PI; H.px = H.x; H.pz = H.z;
+  P.x = -P.x; P.z = -P.z; P.nx = -P.nx; P.nz = -P.nz; if (H.neck) H.neck = [-H.neck[0], -H.neck[1]];
   for (const h of hands) { h.x = -h.x; h.z = -h.z; h.dx = h.dz = 0; h.had = false; }
   flip = f;
 }
@@ -609,7 +643,7 @@ function loadRoom(i, again, part) {
     H.x = def.start[0]; H.z = def.start[1]; H.yaw = def.yaw || 0; H.pitch = -0.08; H.px = H.x; H.pz = H.z;
   }
   roomIdx = i; R = def; leaving = false; resetting = false; falling = false; dreadDone = false;
-  objs = R.objs.map(o => Object.assign({}, o, { calm: false, fx: 0, ph: o.group ? o.group.length * 1.7 : Math.random() * 6, glow: 0, gone: 0, link: 0,
+  objs = R.objs.map(o => Object.assign({}, o, { calm: false, fx: 0, ph: o.group ? o.group.length * 1.7 : Math.random() * 6, glow: 0, gone: 0, link: 0, soothe: 0, tie: 0, inRange: false,
     open: false, openT: 0, seg: 1, state: 'cold', target: null, give: 0, wasOk: false, T: o.T == null ? 0 : o.T }));
   if (R.companion) {
     const cs = R.compStart;
@@ -619,6 +653,8 @@ function loadRoom(i, again, part) {
   showWave = !!R.wave; recvT = 0; flatT = 0; overT = 0; receiving = 0; hotV = 0;
   doorT = R.ending ? 1 : 0; doorOpening = !!R.ending; light = 0; glare = 0; rush = 0; tickT = 0; frozen = false;
   inside = false; insideT = 0; good = { x: R.start[0], z: R.start[1] };
+  stuckT = 0; exitLine = 0;
+  if (XR.session && H.neck) resetStand(H.neck[0], H.neck[1]); else resetStand(H.x, H.z);
   setMuffle(false); quiet();
   guideOn = !!XR.session && !again && (i > 0 || partIdx > 0); guideT = 0.6;
   writeSave({ room: i });
@@ -628,6 +664,15 @@ function loadRoom(i, again, part) {
   else beginRoom(!!again);
 }
 let pendingAgain = false;
+let stuckT = 0, exitLine = 0;      // 解けずにいる時間／足元の線がのびた割合
+const trembles = o => o.type === 'floor' || o.type === 'timid';
+// 出口が使える状態か（扉が開き、手前をふさぐものがない）
+function exitReady() {
+  if (!hasExit() || dlg || script || leaving) return false;
+  const door = objs.find(q => q.type === 'door');
+  if (door && !door.open) return false;
+  return !objs.some(o => trembles(o) && !o.calm && o.z * Math.sign(exitZ()) > 0.6);
+}
 // 部屋が切り替わると、進む方向は背中側になる。そちらを向くまで、小さな音を鳴らす
 let guideOn = false, guideT = 0;
 function updateGuide(dt) {
@@ -862,7 +907,7 @@ function updatePlay(dt) {
       }
     } else if (o.type === 'door') {
       if (!o.open) {
-        const ready = o.when === 'allCalm' ? objs.filter(q => q.type === 'floor').every(q => q.calm)
+        const ready = o.when === 'allCalm' ? objs.filter(trembles).every(q => q.calm)
                     : objs.some(q => q.type === 'seed' && q.state === 'follow');
         if (ready) { o.open = true; blip('door', 0, o); }
       } else o.openT = Math.min(1, o.openT + dt / 1.5);
@@ -882,6 +927,12 @@ function updatePlay(dt) {
     }
     const d = dist2(o), far = o.far;
     const tooClose = d < o.near;
+    // 惜しいほど震えが少し静まる。1分ほど迷ったら、違いをはっきりさせる
+    const err = d < o.near ? o.near - d : d > far ? d - far : 0;
+    const strength = 0.45 + 0.45 * clamp((stuckT - 60) / 20, 0, 1);
+    o.soothe += (clamp(1 - err / 0.4, 0, 1) * strength - o.soothe) * Math.min(1, dt * 4);
+    o.inRange = !locked && err === 0 && !(speed > o.fast);
+    o.tie += ((o.inRange ? 1 : 0) - o.tie) * Math.min(1, dt * 4);
     const tooFast = speed > o.fast && d < far + 0.3;
     o.scared = !locked && (tooClose || tooFast);
     o.ok = !locked && !o.scared && d <= far && speed < STILL && stillT > 0.35 && (!showWave || W > 0.01)
@@ -913,6 +964,8 @@ function updatePlay(dt) {
     if (all && ms.every(o => o.T <= 0)) { for (const o of ms) { o.T = 0; o.calm = true; } blip('calm'); }
   }
   W = Math.max(0, W - (R.cost || 1) * calming * dt);
+  if (!locked && objs.some(o => trembles(o) && !o.calm)) stuckT += dt;
+  exitLine = exitReady() ? Math.min(1, exitLine + dt / 0.9) : 0;
   setGain(snd.rustle, calming ? 0.035 : 0);
   tremorHaptics();
 
@@ -980,7 +1033,7 @@ function tremorHaptics() {
   for (const o of objs) {
     const trembling = ((o.type === 'floor' || o.type === 'timid' || o.type === 'box') && !o.calm) || (o.type === 'seed' && o.T > 0.03);
     if (!trembling) continue;
-    const k = clamp(1 - dist2(o) / 1.4, 0, 1) * (o.T * 0.28 + o.fx * 0.5);
+    const k = clamp(1 - dist2(o) / 1.4, 0, 1) * (o.T * 0.28 * (1 - 0.8 * (o.soothe || 0)) + o.fx * 0.5);
     if (k > bk) { bk = k; best = o; }
   }
   if (!best || bk < 0.02) return;
@@ -1174,7 +1227,7 @@ function drawRoom() {
 function drawFloorThing(o) {
   if (o.vanish && o.gone >= 1) return;
   const a = vis(o.x, o.z) * (o.vanish && o.calm ? 1 - o.gone : 1);
-  const tr = o.T * 1.0 + o.fx * 1.6;
+  const tr = o.T * (1 - 0.75 * o.soothe) + o.fx * 1.6;
   const col = o.glow > 0 || (o.vanish && o.calm) ? C.line : C.obj;
   const n = Math.max(2, Math.round(o.len / 0.12) + 1), top = o.h;
   const at = (u, y, off) => o.ax === 'z' ? [o.x + off, y, o.z + u] : [o.x + u, y, o.z + off];
@@ -1195,7 +1248,7 @@ function drawFloorThing(o) {
   if (!o.calm) seg(at(-o.len / 2, 0.01, 0), at(o.len / 2, 0.01, 0), col, a * 0.4, 0.008);
 }
 function drawTimid(o) {
-  const a = Math.max(vis(o.x, o.z), 0.4), tr = o.T + o.fx * 1.6;
+  const a = Math.max(vis(o.x, o.z), 0.4), tr = o.T * (1 - 0.75 * o.soothe) + o.fx * 1.6;
   const jx = Math.sin(now * 23 + o.ph) * tr * 0.008, p = [o.x + jx, o.y, o.z], r = 0.09;
   if (!o.calm) {
     ring(p, r, C.line, a, 0.011);
@@ -1207,7 +1260,7 @@ function drawTimid(o) {
       seg(q(s0), q(s1), C.obj, a, 0.01);
     }
     // ふさいでいる幅は、床の細い線で
-    dashed([o.x - o.len / 2, 0.012, o.z], [o.x + o.len / 2, 0.012, o.z], C.obj, a * 0.5, 0.008, 0.04, 0.05);
+    dashed(o.ax === 'z' ? [o.x, 0.012, o.z - o.len / 2] : [o.x - o.len / 2, 0.012, o.z], o.ax === 'z' ? [o.x, 0.012, o.z + o.len / 2] : [o.x + o.len / 2, 0.012, o.z], C.obj, a * 0.5, 0.008, 0.04, 0.05);
   } else ring(p, r - 0.02, C.line, a, 0.01);
 }
 function drawShelf(o) {
@@ -1247,6 +1300,28 @@ function drawDoor(o) {
   for (let u = -o.len / 2 + 0.05; u <= o.len / 2 - 0.04; u += 0.16) seg([o.x + u, 0, o.z], [o.x + u, 1.9, o.z], C.obj, a, 0.012);
   for (const y of [0.02, 1.0, 1.9]) seg([o.x - o.len / 2, y, o.z], [o.x + o.len / 2, y, o.z], C.obj, a, 0.01);
 }
+// 足元の輪、距離が合ったものとを結ぶ線、解けたあとの出口への線
+function drawFeet() {
+  const feet = [P.x, 0.014, P.z];
+  floorRing(P.x, P.z, 0.11, C.line, 0.55, 0.01);
+  for (const o of objs) {
+    if ((o.type !== 'floor' && o.type !== 'timid') || o.calm || o.tie < 0.03) continue;
+    const dx = o.x - P.x, dz = o.z - P.z, l = Math.hypot(dx, dz) || 1;
+    seg([P.x + dx / l * 0.12, 0.014, P.z + dz / l * 0.12], [o.x, 0.014, o.z], C.warm, 0.8 * o.tie, 0.012);
+  }
+  if (exitLine <= 0) return;
+  const side = Math.sign(exitZ()), end = [0, 0.014, EXIT_AT * side];
+  // 壁があるときは、通り道を折れてのびる
+  const pts = [feet].concat((R.path || []).filter(p => (p[1] - P.z) * side > 0.05).map(p => [p[0], 0.014, p[1]]), [end]);
+  const lens = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[2] - pts[i][2]));
+  let left = lens.reduce((a, b) => a + b, 0) * exitLine;
+  for (let i = 0; i < lens.length && left > 0; i++) {
+    const k = Math.min(1, left / (lens[i] || 1)), a = pts[i], b = pts[i + 1];
+    seg(a, [a[0] + (b[0] - a[0]) * k, 0.014, a[2] + (b[2] - a[2]) * k], C.line, 0.85, 0.016);
+    left -= lens[i];
+  }
+  if (exitLine >= 1) seg([-EXIT_W / 2, 0.014, EXIT_AT * side], [EXIT_W / 2, 0.014, EXIT_AT * side], C.line, 0.6, 0.012);
+}
 function drawLinks() {
   const gs = {};
   for (const o of objs) if (o.group && !o.calm) (gs[o.group] = gs[o.group] || []).push(o);
@@ -1267,10 +1342,7 @@ function drawDialog(dy) {
 function drawPlay() {
   drawRoom();
   drawLinks();
-  if (hasExit()) {   // 出口が反応する線
-    const z = EXIT_AT * Math.sign(exitZ());
-    dashed([-EXIT_W / 2, 0.012, z], [EXIT_W / 2, 0.012, z], C.line, 0.45, 0.009, 0.05, 0.05);
-  }
+  drawFeet();
   for (const o of objs) {
     if (o.type === 'orb') drawOrb(o);
     else if (o.type === 'seed') drawSeed(o);
@@ -1671,6 +1743,7 @@ function step(dt) {
   // 頭の速さ（ゆれをならす）
   const raw = dt > 0 ? Math.hypot(H.x - H.px, H.z - H.pz) / dt : 0;
   H.speed += (Math.min(raw, 3) - H.speed) * Math.min(1, dt * 6);
+  updateStand(dt);
 
   const ok = presses.includes('ok');
   const inGame = scene === 'play' || scene === 'goto' || scene === 'dark' || scene === 'prologue';
@@ -1782,6 +1855,8 @@ function xrFrame(t, xf) {
   const [x, z] = toRoom(hp.x, hp.z);
   H.px = recentred ? x : H.x; H.pz = recentred ? z : H.z;
   H.x = x; H.z = z; H.y = hp.y;
+  { const n = neckOf(hp, hq); H.neck = toRoom(n[0], n[1]); }
+  if (recentred) resetStand(H.neck[0], H.neck[1]);
   H.yaw = worldYaw - XR.origin.yaw + (flip < 0 ? Math.PI : 0);
   if (recentred) { hudReset(); good = { x, z }; }
 
@@ -1840,9 +1915,9 @@ function xrFrame(t, xf) {
   render(views, XR.layer.framebuffer);
   // 手の位置に、小さな点
 }
-window.__D = { H, get scene() { return scene; }, set scene(v) { scene = v; }, get room() { return roomIdx; }, get part() { return partIdx; }, roomPart, get objs() { return objs; }, get dlg() { return dlg; }, get W() { return W; }, set W(v) { W = v; },
+window.__D = { H, P, neckOf, get scene() { return scene; }, set scene(v) { scene = v; }, get room() { return roomIdx; }, get part() { return partIdx; }, roomPart, get objs() { return objs; }, get dlg() { return dlg; }, get W() { return W; }, set W(v) { W = v; },
   get inside() { return inside; }, get script() { return script; }, get fade() { return fadeDir; }, get flip() { return flip; }, get hands() { return hands; }, MIC, micText, get guide() { return guideOn; }, XR, ROOMS, keys, press, step, render, pcViews, movePC,
-  load(i, test) { testMode = test !== false; paused = false; fade = 0; fadeDir = 0; loadRoom(i); }, stop() { cancelAnimationFrame(loopId); } };
+  load(i, test, part) { testMode = test !== false; paused = false; fade = 0; fadeDir = 0; loadRoom(i, false, part); }, stop() { cancelAnimationFrame(loopId); } };
 loopId = requestAnimationFrame(frame);
 document.getElementById('micBtn').addEventListener('click', () => { audioInit(); micAsk(); });
 document.getElementById('micCopy').addEventListener('click', () => {
